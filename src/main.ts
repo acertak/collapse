@@ -53,7 +53,7 @@ app.innerHTML = `
     )
     .join('')}</nav>
 </section>
-<aside class="zone"><div><small>BATTLE ZONE &nbsp; / &nbsp; 01</small><strong>東京・スカイツリー周辺</strong></div>${icon(MapPin, 28)}</aside>
+<aside class="zone"><div><small>BATTLE ZONE &nbsp; / &nbsp; 01</small><strong>東京・押上</strong></div>${icon(MapPin, 28)}</aside>
 <footer><section>${touch ? icon(Smartphone, 17) + 'タップで選択' : '<kbd>↑</kbd><kbd>↓</kbd> 選択　 <kbd>ENTER</kbd> 決定'}</section><span>VER. 1.0.0</span></footer>
 </main>
 <div id="stage" hidden></div>
@@ -190,6 +190,7 @@ $('#settings').onclick = () => {
   <label class="row">画質<select id="quality"><option value="auto">自動</option><option value="high">高画質</option><option value="low">軽量</option></select></label>
   <label class="row">自動ロックオン<input type="checkbox" id="assist" ${settings.assist ? 'checked' : ''}></label>
   <label class="row">画面の揺れ<input type="checkbox" id="shake" ${settings.shake ? 'checked' : ''}></label>
+  <a class="notices" href="/THIRD_PARTY_NOTICES.txt" target="_blank" rel="noopener">クレジットとライセンス ↗</a>
   <button class="primary" id="ok">完了 ${icon(ChevronRight)}</button>`,
   )
   nameField()

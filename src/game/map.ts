@@ -41,7 +41,7 @@ function next() {
   return seed / 4294967296
 }
 
-// Solamachi, the two station fronts, and open access to the tower from both banks.
+// Central plaza, the two station fronts, and open access to the tower from both banks.
 add(120, 18, 63, 37, 23, 5)
 add(121, -22, 61, 24, 28, 1)
 add(139, 49, 42, 16, 17, 5)

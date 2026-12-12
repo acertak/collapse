@@ -110,6 +110,19 @@ try {
   await p.waitForSelector('.guide')
   await p.keyboard.press('Escape')
   await p.click('#settings')
+  const link = p.getByRole('link', { name: 'クレジットとライセンス', exact: false })
+  const [credits] = await Promise.all([p.waitForEvent('popup'), link.click()])
+  try {
+    await credits.waitForLoadState('domcontentloaded')
+    assert.equal(new URL(credits.url()).pathname, '/THIRD_PARTY_NOTICES.txt')
+    const text = await credits.locator('body').innerText()
+    assert.match(text, /Copyright © 2010-2026 three.js authors/)
+    assert.match(text, /Mapbox Earcut/)
+    assert.match(text, /SIL OPEN FONT LICENSE/i)
+  } finally {
+    await credits.close()
+  }
+  console.log('In-game third-party notices passed')
   await p.selectOption('#quality', 'low')
   await p.fill('#pilot', 'TEST-01')
   await p.click('#ok')

@@ -337,8 +337,8 @@ export class Buildings {
     if (!ctx) return
     const signs = [
       ['押上駅', 'OSHIAGE STATION', '#394d56'],
-      ['東京ソラマチ', 'TOKYO SOLAMACHI', '#44555c'],
-      ['とうきょうスカイツリー駅', 'TOKYO SKYTREE STATION', '#344b54'],
+      ['押上中央広場', 'OSHIAGE CENTRAL PLAZA', '#44555c'],
+      ['西口駅前広場', 'WEST STATION PLAZA', '#344b54'],
       ['すみだ珈琲', 'SUMIDA COFFEE', '#725b4a'],
       ['押上通り', 'OSHIAGE DORI', '#4a5f57'],
       ['北十間川', 'KITAJUKKEN RIVER', '#435c67'],

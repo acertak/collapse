@@ -803,3 +803,14 @@ meter::-webkit-meter-optimum-value {
     animation: none !important;
   }
 }
+
+.notices {
+  display: inline-block;
+  color: #d0d8de;
+  font-size: 13px;
+  margin-top: 18px;
+  text-underline-offset: 3px;
+}
+.notices:hover {
+  color: white;
+}
