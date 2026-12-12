@@ -1,10 +1,10 @@
 # COLLAPSE　コラプス
 
-東京・押上を舞台にしたブラウザ向け三人称メカ対戦。WebGL 2 対応のブラウザで遊べます。
+東京・押上を舞台にしたブラウザ向け三人称メカ対戦。配信中のゲームは、招待済みの利用者が [Acertak Portal](https://portal.acertak.app/) にログインして「COLLAPSE」を選ぶと起動できます。WebGL 2 対応のブラウザが必要です。
 
 ## 遊び方
 
-「ソロプレイ」で AI 3機とすぐに戦えます。「マルチプレイ」では最大6人の公開ルーム、またはルームコードを共有するフレンド対戦を選べます。コードは招待リンクからも入力できます。コードを知っている人は誰でも入室できます。
+「ソロプレイ」で AI 3機とすぐに戦えます。「マルチプレイ」では最大6人の共通ルーム、またはルームコードを共有するフレンド対戦を選べます。コードは招待リンクからも入力できます。招待リンクやルームコードから入る場合もポータルの認証が必要です。左上の「PORTAL」から一覧に戻れます。
 
 3分間の個人戦で先に8機撃破すると勝利します。時間切れのときは最多撃破が勝ち、同数は引き分けです。撃破されると4秒後に再出撃します。次のラウンドで街が復元されます。
 
@@ -36,27 +36,38 @@
 
 [クレジットと第三者ライセンス](public/THIRD_PARTY_NOTICES.txt)はゲームの「設定」からも開けます。各ライセンスはそれぞれの対象に適用されます。本リポジトリの公開に伴い、独自コードや画像を包括的に再配布・改変できるライセンスは付与していません。法令や GitHub の利用規約によって認められる利用を妨げるものではありません。
 
+## 認証と配信
+
+- アプリの入口は `https://collapse.acertak.app/login`。ポータルの認可コードと S256 PKCE でログインし、招待 URL のルームを引き継ぎます。
+- Worker が全リクエストを先に処理します。HTML、JavaScript、画像、フォント、API、WebSocket を認証後にのみ配信します。ポータルとの接続や設定に不備があればアクセスを拒否します。
+- 対戦ルームでは接続後も約24秒ごとに認証を確認します。検証に失敗した接続や、30秒以内に再検証できない接続は切断します。
+- ソースコードは公開しています。運営環境でのプレイには別途ポータルの招待が必要です。
+
 ## 開発・検証
 
-Bun と Node.js を使います。最初に以下を実行します。
+Bun と Node.js を使用します。型検査、単体テスト、破壊表現の画素比較には認証用の秘密値は不要です。
 
 ```sh
 bun install --frozen-lockfile
 bunx playwright install chromium --only-shell
 bun run check
 bun run render:test
-bun run dev
+bun run build
 ```
 
-ローカルサーバーは http://127.0.0.1:8794 です。別のターミナルで `bun run e2e` を実行すると、独立した検証ルームで途中参加、局所損傷、倒壊後の通行、ルーム分離、PC・タッチ操作と2ブラウザでの合流を検査します。画像は `test-results/` に出力します。`render:test` は固定カメラで片側だけの損傷と復元を画素比較します。
+統合テストでは別途、ローカルの Portal Worker とローカル専用アカウントを使用します。ポータル側のローカル DB にアプリ登録と開発用コールバック設定を適用し、ポータルを `http://localhost:8790` で起動します。コールバックは `http://localhost:8794/auth/callback` です。
+
+ゲーム側の `.dev.vars` にローカル専用のランダムな `APP_LOGIN_SESSION_SECRET`（32文字以上）、`.dev.vars.e2e-password` にローカルテスト用パスワードだけを保存します。両ファイルはアクセス権を 600 に設定し、Git には含めません。
+
+`bun run dev` でゲームを起動し、別のターミナルで `bun run e2e` を実行します。未認証時の拒否、管理者・一般ユーザーのログイン、招待 URL、PC・タッチ入力、対戦と切断、ログアウト後の失効を localhost 限定で検証します。
 
 ## Cloudflare
 
+本番 Worker は `collapse` です。ポータル側には本番の `https://collapse.acertak.app/auth/callback` のみを登録します。Worker のサービスバインディングと本番専用の `APP_LOGIN_SESSION_SECRET` を設定し、`workers.dev` とプレビュー URL は無効のままにします。
+
 ```sh
 cf auth whoami
-bunx wrangler types worker/bindings.d.ts --include-runtime false --check
+bun run types --check
 bun run deploy
 cf workers deployments list --worker collapse
 ```
-
-本番の確認には `BASE_URL` に公開先のオリジンを指定して `bun run e2e` を実行します。検証はランダムなコードのルームで行い、公開ルームには参加しません。

@@ -7,6 +7,7 @@ const notices = normalize(readFileSync('public/THIRD_PARTY_NOTICES.txt', 'utf8')
 
 for (const name of [
   'three',
+  'jose',
   'lucide',
   '@fontsource/barlow-condensed',
   '@fontsource/ibm-plex-mono',
@@ -16,7 +17,7 @@ for (const name of [
   test('published notices match ' + name, () => {
     const dir = join('node_modules', name)
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-    const file = name === 'vite' ? 'LICENSE.md' : 'LICENSE'
+    const file = ['vite', 'jose'].includes(name) ? 'LICENSE.md' : 'LICENSE'
     const text = readFileSync(join(dir, file), 'utf8').split('# Licenses of bundled dependencies')[0]
     expect(notices).toContain(name + ' ' + pkg.version)
     expect(notices).toContain(normalize(text))

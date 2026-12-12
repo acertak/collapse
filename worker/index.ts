@@ -1,9 +1,14 @@
+import { serve, validateConnection } from './access'
+import type { PortalSession } from './portal-auth'
 import { DurableObject } from 'cloudflare:workers'
 import { Arena, MAX_PLAYERS, parseControls } from '../src/game/sim'
 import { idle, type Frame } from '../src/game/types'
 
 type Session = {
   id: string
+  portal: PortalSession
+  validatedAt: number
+  validating: boolean
   budgetAt: number
   budget: number
   released?: boolean
@@ -57,10 +62,13 @@ export class ArenaRoom extends DurableObject<Env> {
   private timer?: ReturnType<typeof setInterval>
   private lastTick = 0
 
-  fetch(request: Request): Response {
+  async fetch(request: Request): Promise<Response> {
     const invalid = upgrade(request)
     if (invalid) return invalid
 
+    const credential = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1]
+    const portal = credential && (await validateConnection(this.env, credential))
+    if (!portal) return failure('Portal login required.', 401)
     const url = new URL(request.url)
     const frame = url.searchParams.get('frame') ?? '0'
     if (frame !== '0' && frame !== '1' && frame !== '2') return failure('Invalid frame.', 400)
@@ -74,7 +82,14 @@ export class ArenaRoom extends DurableObject<Env> {
     }
 
     const id = crypto.randomUUID()
-    const session = { id, budgetAt: performance.now(), budget: INPUT_BURST }
+    const session: Session = {
+      id,
+      portal,
+      validatedAt: Date.now(),
+      validating: false,
+      budgetAt: performance.now(),
+      budget: INPUT_BURST,
+    }
     this.clients.set(server, session)
     this.arena ??= new Arena()
     this.arena.add(id, callsign(url.searchParams.get('name')), Number(frame) as Frame)
@@ -160,9 +175,31 @@ export class ArenaRoom extends DurableObject<Env> {
     }
   }
 
+  private async revalidate(socket: WebSocket, session: Session) {
+    session.validating = true
+    const current = await validateConnection(this.env, session.portal.token)
+    if (this.clients.get(socket) !== session) return
+    if (!current || current.id !== session.portal.id || current.sub !== session.portal.sub) {
+      this.remove(socket)
+      close(socket, 4001, 'Portal session ended.')
+      return
+    }
+    session.portal = current
+    session.validatedAt = Date.now()
+    session.validating = false
+  }
+
   private tick(): void {
     const now = performance.now()
+    const wallTime = Date.now()
     for (const [socket, session] of this.clients) {
+      const age = wallTime - session.validatedAt
+      if (wallTime >= session.portal.expires || age >= 30000) {
+        this.remove(socket)
+        close(socket, 4001, 'Portal session ended.')
+        continue
+      }
+      if (age >= 24000 && !session.validating) this.ctx.waitUntil(this.revalidate(socket, session))
       const idleFor = now - session.budgetAt
       if (idleFor > 60000) {
         this.remove(socket)
@@ -196,20 +233,4 @@ export class ArenaRoom extends DurableObject<Env> {
   }
 }
 
-export default {
-  fetch(request: Request, env: Env): Response | Promise<Response> {
-    const url = new URL(request.url)
-    if (url.pathname === '/api/health') {
-      if (request.method !== 'GET') return failure('Use GET.', 405, { Allow: 'GET' })
-      return Response.json({ ok: true }, { headers: JSON_HEADERS })
-    }
-    if (url.pathname === '/api/play') {
-      const invalid = upgrade(request)
-      if (invalid) return invalid
-      const room = url.searchParams.get('room') ?? 'PUBLIC'
-      if (!/^[A-Z0-9]{1,8}$/.test(room)) return failure('Invalid room code.', 400)
-      return env.ROOMS.getByName(room).fetch(request)
-    }
-    return new Response('Not found.', { status: 404 })
-  },
-} satisfies ExportedHandler<Env>
+export default { fetch: serve } satisfies ExportedHandler<Env>

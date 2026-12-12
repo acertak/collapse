@@ -1,21 +1,158 @@
-import { chromium, type Page } from 'playwright'
+import { chromium, type BrowserContext, type Page } from 'playwright'
 import { strict as assert } from 'node:assert'
+import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import { idle, type State } from '../src/game/types'
 import { blocks } from '../src/game/map'
 
-const base = process.env.BASE_URL || 'http://127.0.0.1:8794'
+const base = 'http://localhost:8794'
+const portal = 'http://localhost:8790'
+if (process.env.BASE_URL !== undefined && process.env.BASE_URL !== base) {
+  throw new Error('BASE_URL must be http://localhost:8794 for Portal fixture tests')
+}
+const fixturePassword = (await Bun.file('.dev.vars.e2e-password').text()).trim()
+if (!fixturePassword) throw new Error('Missing local Portal fixture password')
+const clientId = 'collapse'
+const sessionCookie = `${clientId}_portal`
 const room = 'V' + crypto.randomUUID().replaceAll('-', '').slice(0, 7).toUpperCase()
 const output = 'test-results'
 await mkdir(output, { recursive: true })
 const errors: string[] = []
-const browser = await chromium.launch({ args: ['--enable-unsafe-swiftshader'] })
+const browser = await chromium.launch({
+  args: [
+    '--enable-unsafe-swiftshader',
+    '--no-proxy-server',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',
+  ],
+})
 const clients: WebSocket[] = []
-function probe(key: string, name: string) {
+
+async function pageFor(options: Parameters<typeof browser.newPage>[0]) {
+  const page = await browser.newPage({ ...options, serviceWorkers: 'block' })
+  await page.context().route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === base) await route.continue()
+    else await route.abort()
+  })
+  return page
+}
+
+async function localRequest(context: BrowserContext, url: string | URL, init?: RequestInit) {
+  const target = new URL(url)
+  assert.ok((target.origin === base || target.origin === portal) && !target.username && !target.password)
+  try {
+    const headers = new Headers(init?.headers)
+    const cookies = await context.cookies(target.href)
+    if (cookies.length)
+      headers.set('Cookie', cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '))
+    const response = await fetch(target, {
+      ...init,
+      headers,
+      redirect: 'manual',
+      proxy: false,
+      verbose: false,
+      signal: AbortSignal.timeout(15000),
+    })
+    for (const value of response.headers.getSetCookie()) {
+      const { name, value: cookieValue, path, secure, httpOnly, expires, maxAge } = new Bun.Cookie(value)
+      const domain = target.hostname
+      const expiry = maxAge === undefined ? expires?.getTime() : Date.now() + maxAge * 1000
+      if (expiry !== undefined && expiry <= Date.now()) await context.clearCookies({ name, domain, path })
+      else
+        await context.addCookies([
+          { name, value: cookieValue, domain, path, secure, httpOnly, expires: expiry && expiry / 1000 },
+        ])
+    }
+    return response
+  } catch {
+    throw new Error('Local fixture HTTP request failed')
+  }
+}
+
+function redirectTo(response: Response, status: number, origin: string, path: string) {
+  assert.equal(response.status, status, `Expected a redirect to ${path}`)
+  const location = response.headers.get('location')
+  assert.ok(location, `Missing redirect to ${path}`)
+  const target = URL.parse(location, response.url)
+  assert.ok(
+    target?.origin === origin && target.pathname === path && !target.username && !target.password,
+    `Unexpected redirect to ${path}`,
+  )
+  return target
+}
+
+async function signIn(page: Page, target: URL, fixture?: 'localadmin' | 'localfamily') {
+  const context = page.context()
+  const authorizePath = '/api/auth/oauth2/authorize'
+  const entry = await localRequest(context, target, { headers: { Accept: 'text/html' } })
+  const login = redirectTo(entry, 302, base, '/login')
+  const start = await localRequest(context, login)
+  const authorize = redirectTo(start, 302, portal, authorizePath)
+  assert.ok(authorize.searchParams.get('client_id') === clientId, 'Portal client ID')
+  assert.ok(authorize.searchParams.get('redirect_uri') === `${base}/auth/callback`, 'Portal callback URI')
+  let issued = await localRequest(context, authorize)
+  if (fixture) {
+    const form = redirectTo(issued, 302, portal, '/login')
+    const screen = await localRequest(context, form)
+    assert.equal(screen.status, 200, 'Portal sign-in screen')
+    const html = await screen.text()
+    assert.ok(html.includes('action="/login/password"'), 'Local Portal form is missing')
+    const next = html.match(/name="next" value="([^"]+)"/)?.[1]?.replaceAll('&amp;', '&')
+    assert.ok(next, 'Local Portal return path is missing')
+    const signedIn = await localRequest(context, `${portal}/login/password`, {
+      method: 'POST',
+      headers: { Origin: portal },
+      body: new URLSearchParams({ username: fixture, password: fixturePassword, next }),
+    })
+    const resume = redirectTo(signedIn, 303, portal, authorizePath)
+    issued = await localRequest(context, resume)
+  }
+  const callback = redirectTo(issued, 302, base, '/auth/callback')
+  const complete = await localRequest(context, callback)
+  const returned = redirectTo(complete, 303, base, target.pathname)
+  assert.ok(returned.search === target.search, 'Portal sign-in lost the original query')
+  await page.goto(target.href)
+  await page.waitForSelector('.online')
+}
+
+async function gameCookie(context: BrowserContext) {
+  const cookie = (await context.cookies(base)).find((entry) => entry.name === sessionCookie)
+  assert.ok(cookie?.httpOnly, 'Expected an HttpOnly Collapse session cookie')
+  return `${cookie.name}=${cookie.value}`
+}
+
+function playUrl(key: string, name: string) {
   const u = new URL('/api/play', base)
-  u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
   u.search = new URLSearchParams({ name, room: key }).toString()
-  const ws = new WebSocket(u)
+  return u
+}
+
+async function upgradeStatus(origin: string, cookie?: string) {
+  // Inspect the handshake response directly so a network failure cannot count as a denial.
+  const response = await fetch(playUrl(room, 'GATE'), {
+    redirect: 'manual',
+    proxy: false,
+    verbose: false,
+    signal: AbortSignal.timeout(5000),
+    headers: {
+      Origin: origin,
+      Connection: 'Upgrade',
+      Upgrade: 'websocket',
+      'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+      'Sec-WebSocket-Version': '13',
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+  })
+  await response.body?.cancel()
+  return response.status
+}
+
+function probe(key: string, name: string, cookie: string) {
+  const u = playUrl(key, name)
+  u.protocol = 'ws:'
+  // The DOM types omit the options that Bun's constructor supports.
+  const BunWebSocket = WebSocket as unknown as new (url: URL, options: Bun.WebSocketOptions) => WebSocket
+  const ws = new BunWebSocket(u, { headers: { Origin: base, Cookie: cookie } })
   clients.push(ws)
   const record = { ws, id: '', state: null as State | null }
   ws.addEventListener('message', (ev) => {
@@ -68,10 +205,38 @@ function watch(p: Page) {
   })
 }
 try {
-  const a = probe(room, 'ONE')
+  const p = await pageFor({ viewport: { width: 1200, height: 740 } })
+  const phone = await pageFor({
+    isMobile: true,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 1.5,
+  })
+  watch(p)
+  watch(phone)
+  const desktopContext = p.context()
+  const phoneContext = phone.context()
+  for (const path of ['/icon.svg', '/THIRD_PARTY_NOTICES.txt', '/api/health', '/api/play']) {
+    const denied = await localRequest(desktopContext, base + path, { headers: { Accept: 'text/html' } })
+    assert.equal(denied.status, 401, `Anonymous request to ${path}`)
+  }
+  assert.equal(await upgradeStatus(base), 401, 'Anonymous WebSocket with the correct Origin')
+  await signIn(p, new URL(base), 'localadmin')
+  await signIn(phone, new URL(base), 'localfamily')
+  const desktopCookie = await gameCookie(desktopContext)
+  const phoneCookie = await gameCookie(phoneContext)
+  assert.equal(
+    await upgradeStatus(portal, desktopCookie),
+    403,
+    'Authenticated WebSocket with a different Origin',
+  )
+  assert.equal((await localRequest(desktopContext, `${base}/icon.svg`)).status, 200)
+  assert.equal((await localRequest(desktopContext, `${base}/api/health`)).status, 200)
+  console.log('Anonymous access denied and both clients signed in through Portal')
+  const a = probe(room, 'ONE', desktopCookie)
   await until(() => !!a.state, 'session hello')
-  const b = probe(room, 'TWO'),
-    other = probe('Z' + room.slice(1), 'OTHER')
+  const b = probe(room, 'TWO', phoneCookie),
+    other = probe('Z' + room.slice(1), 'OTHER', phoneCookie)
   await until(() => !!b.state && !!other.state && a.state!.pilots.some((p) => p.id === b.id), 'two clients')
   assert.equal(other.state!.pilots.filter((p) => !p.bot).length, 1)
   assert.notEqual(a.id, b.id)
@@ -80,7 +245,7 @@ try {
   const heading = Math.atan2(wall.x - first.x, first.z - wall.z)
   a.ws.send(JSON.stringify({ ...idle(), yaw: heading, fire: true }))
   await until(() => b.state!.damage[wall.id] > 0.15, 'remote wall damage')
-  const late = probe(room, 'THREE')
+  const late = probe(room, 'THREE', desktopCookie)
   await until(() => !!late.state && late.state.damage[wall.id] > 0, 'late join')
   const firstCut = a.state!.impacts[wall.id][0]
   assert.equal(firstCut, late.state!.impacts[wall.id][0])
@@ -101,10 +266,6 @@ try {
   )
   for (const c of clients) c.close()
   console.log('WebSocket sync, late join, demolition, collision and room isolation passed')
-  const p = await browser.newPage({ viewport: { width: 1200, height: 740 } })
-  watch(p)
-  await p.goto(base)
-  await p.waitForSelector('.online')
   await snap(p, 'title')
   await p.click('#guide')
   await p.waitForSelector('.guide')
@@ -154,15 +315,6 @@ try {
   await p.click('#quit')
   await p.waitForSelector('#single')
   console.log('PC menu, hangar, solo flight, manual aim, pulse and pause passed')
-  const phone = await browser.newPage({
-    isMobile: true,
-    hasTouch: true,
-    viewport: { width: 390, height: 844 },
-    deviceScaleFactor: 1.5,
-  })
-  watch(phone)
-  await phone.goto(base)
-  await phone.waitForSelector('.online')
   await snap(phone, 'portrait')
   await phone.tap('#single')
   await phone.waitForSelector('#approach:not([hidden])')
@@ -199,7 +351,8 @@ try {
   assert.match(code, /^[A-Z0-9]{6}$/)
   await p.click('#join')
   await p.waitForSelector('#hud[data-players="1"]')
-  await phone.goto(base + '/?room=' + code)
+  await phoneContext.clearCookies({ name: sessionCookie })
+  await signIn(phone, new URL(`/?room=${code}`, base))
   assert.equal(await phone.inputValue('#room'), code)
   await phone.tap('#join')
   await Promise.all([p, phone].map((page) => page.waitForSelector('#hud[data-players="2"]')))
@@ -210,7 +363,44 @@ try {
   await p.waitForSelector('#hud[data-players="1"]')
   await p.click('#pause')
   await p.click('#quit')
-  console.log('Two browser clients joined via code and disconnected cleanly')
+  console.log('Portal silently restored the invite and both browser clients joined and disconnected cleanly')
+
+  const appLogout = await localRequest(phoneContext, `${base}/logout`, {
+    method: 'POST',
+    headers: { Origin: base },
+  })
+  redirectTo(appLogout, 303, portal, '/logout')
+  assert.equal(
+    (await localRequest(phoneContext, `${base}/api/health`)).status,
+    401,
+    'Collapse logout cleared the game session',
+  )
+  const revoked = probe(room, 'LOGOUT', desktopCookie)
+  await until(() => !!revoked.state, 'authenticated WebSocket before Portal logout')
+  assert.equal(revoked.ws.readyState, WebSocket.OPEN)
+  let closeCode: number | undefined
+  revoked.ws.addEventListener(
+    'close',
+    (event) => {
+      closeCode = event.code
+    },
+    { once: true },
+  )
+  const logout = await localRequest(desktopContext, `${portal}/logout`, {
+    method: 'POST',
+    headers: { Origin: portal },
+  })
+  redirectTo(logout, 303, portal, '/login')
+  await until(() => closeCode !== undefined, 'WebSocket revoked by Portal logout', 38000)
+  assert.equal(closeCode, 4001, 'WebSocket closed because its Portal session ended')
+  const health = await localRequest(desktopContext, `${base}/api/health`)
+  assert.equal(health.status, 401, 'Collapse rejected the Portal-revoked session')
+  assert.equal(
+    await upgradeStatus(base, desktopCookie),
+    401,
+    'WebSocket rejected the previous session cookie',
+  )
+  console.log('Portal logout revoked the session and closed its active WebSocket')
   assert.deepEqual(errors, [])
 } finally {
   for (const c of clients) c.close()

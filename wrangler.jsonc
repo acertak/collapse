@@ -1,11 +1,37 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "collapse",
+  "name": "collapse-local",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
-  "workers_dev": true,
+  "workers_dev": false,
   "preview_urls": false,
-  "assets": { "directory": "./dist", "run_worker_first": ["/api/*"] },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true },
+  "vars": {
+    "APP_ENV": "development",
+    "PORTAL_SSO_ENABLED": "true",
+    "PORTAL_APP_ORIGIN": "http://localhost:8794",
+    "PORTAL_ORIGIN": "http://localhost:8790"
+  },
+  "secrets": { "required": ["APP_LOGIN_SESSION_SECRET"] },
+  "services": [{ "binding": "PORTAL", "service": "portal" }],
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "ArenaRoom" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ArenaRoom"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ArenaRoom"] }],
+  "env": {
+    "production": {
+      "name": "collapse",
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [{ "pattern": "collapse.acertak.app", "custom_domain": true }],
+      "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": true },
+      "vars": {
+        "APP_ENV": "production",
+        "PORTAL_SSO_ENABLED": "true",
+        "PORTAL_APP_ORIGIN": "https://collapse.acertak.app",
+        "PORTAL_ORIGIN": "https://portal.acertak.app"
+      },
+      "secrets": { "required": ["APP_LOGIN_SESSION_SECRET"] },
+      "services": [{ "binding": "PORTAL", "service": "portal-production" }],
+      "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "ArenaRoom" }] }
+    }
+  }
 }

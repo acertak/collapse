@@ -3,6 +3,7 @@ import '@fontsource/barlow-condensed/latin-700.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
 import {
+  ArrowLeft,
   ChevronRight,
   ChevronsRight,
   BookOpen,
@@ -36,7 +37,7 @@ app.innerHTML = `
 <main id="title">
 <div class="art"></div><div class="ash" aria-hidden="true"></div>
 <header>
-  <div class="connection"><i></i><span id="network">CONNECTING</span></div>
+  <div class="connection"><a class="portal-link" href="/portal" aria-label="ポータルに戻る">${icon(ArrowLeft, 16)} PORTAL</a><i></i><span id="network">CONNECTING</span></div>
   <div class="tools">
     <button id="sound" aria-label="サウンド"></button>
     <button id="fullscreen" aria-label="全画面" title="全画面">${icon(Fullscreen)}</button>
@@ -125,7 +126,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault()
     select(selection + (e.key === 'ArrowDown' ? 1 : -1))
     $('#' + buttons[selection][0]).focus()
-  } else if (e.key === 'Enter' && !(document.activeElement instanceof HTMLButtonElement))
+  } else if (e.key === 'Enter' && !document.activeElement?.matches('button,a'))
     $('#' + buttons[selection][0]).click()
   else if (e.key === 'Escape') $('#settings').click()
 })
@@ -133,15 +134,31 @@ async function health() {
   const el = $('#network')
   try {
     const res = await fetch('/api/health', { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+    if (res.status === 401) {
+      location.replace('/login?next=' + encodeURIComponent('/' + location.search))
+      return false
+    }
     if (!res.ok || !res.headers.get('Content-Type')?.includes('json')) throw Error()
     el.textContent = 'SYSTEM ONLINE'
     el.parentElement!.className = 'connection online'
+    return true
   } catch {
-    el.textContent = 'LOCAL MODE'
+    el.textContent = 'OFFLINE'
     el.parentElement!.className = 'connection'
+    return false
   }
 }
 void health()
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) void health()
+})
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void health()
+})
+window.setInterval(() => {
+  if (!document.hidden && !stage.hidden && !stage.querySelector('#hud[data-players]:not([data-players="1"])'))
+    void health()
+}, 30000)
 window.addEventListener('online', health)
 window.addEventListener('offline', health)
 let volumeBeforeMute = settings.volume || 55
@@ -290,8 +307,8 @@ function multiplayer(initial = '') {
     'マルチプレイ',
     'MULTIPLAYER',
     `
-   ${callSign}<p>最大6人の個人戦。空き枠には AI 機が参加します。</p>
-   <button class="primary" id="quick">${icon(Radio)} 公開ルームに出撃 ${icon(ChevronRight)}</button>
+   ${callSign}<p>ポータルの利用者限定。最大6人の個人戦で、空き枠には AI 機が参加します。</p>
+   <button class="primary" id="quick">${icon(Radio)} 共通ルームに出撃 ${icon(ChevronRight)}</button>
    <h4>フレンド対戦</h4>
    <div class="code"><input id="room" placeholder="ルームコード" maxlength="8" aria-label="ルームコード" autocomplete="off" spellcheck="false"><button id="generate">新規作成</button></div>
    <div class="code"><button id="invite">${icon(Copy, 16)} 招待リンク</button><button id="join">入室する ${icon(ChevronRight, 17)}</button></div>
@@ -307,7 +324,7 @@ function multiplayer(initial = '') {
     $<HTMLButtonElement>('#invite').disabled = $<HTMLButtonElement>('#join').disabled = invalid
     info.textContent = invalid
       ? '英数字で1〜8文字のコードを入力するか、新規作成してください。'
-      : '招待リンクを共有し、同じルームに入室してください。'
+      : 'ポータルの利用者に招待リンクを共有してください。'
   }
   check()
   room.oninput = check
@@ -365,6 +382,10 @@ async function launch(room: string) {
     void health()
   }
   try {
+    if (!(await health())) {
+      leave('ポータルとの接続を確認できません。通信状態をご確認ください。')
+      return
+    }
     const { start } = await import('./battle')
     if (id !== ticket) return
     stage.hidden = false

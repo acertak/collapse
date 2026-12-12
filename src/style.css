@@ -814,3 +814,29 @@ meter::-webkit-meter-optimum-value {
 .notices:hover {
   color: white;
 }
+
+.portal-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  color: inherit;
+  text-decoration: none;
+  padding-right: 14px;
+  border-right: 1px solid #171b1e45;
+}
+.portal-link:hover {
+  color: #bd281b;
+}
+@media (max-width: 540px) {
+  .connection {
+    padding: 2px 8px;
+  }
+  .connection #network {
+    display: none;
+  }
+  .portal-link {
+    border: 0;
+    padding-right: 2px;
+  }
+}
